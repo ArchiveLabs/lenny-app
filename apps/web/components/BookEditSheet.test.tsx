@@ -249,3 +249,68 @@ describe("active loans when the book stops being borrowable", () => {
     expect(screen.queryByText(/Return \d+ loans?\?/)).not.toBeInTheDocument()
   })
 })
+
+describe("archive, restore and delete", () => {
+  const { toast } = jest.requireMock("sonner")
+  const res = (body, status = 200) => Promise.resolve({ ok: true, status, json: () => Promise.resolve(body), text: () => Promise.resolve("") })
+  const answer = (body) => fetchAdmin.mockClear().mockImplementation((path, opts) =>
+    opts?.method ? res(body, opts.method === "DELETE" ? 204 : 200) : new Promise(() => {}))
+  const calls = () => fetchAdmin.mock.calls.filter(([, o]) => o?.method)
+  beforeEach(() => toast.success.mockClear())
+  afterEach(() => fetchAdmin.mockImplementation(() => new Promise(() => {})))
+
+  it("archives only after the admin confirms, keeping files and history", async () => {
+    answer({ archived: [28933309], not_found: [], failed: {}, invalid: [] })
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Archive book" }))
+    expect(screen.getByText("Archive “Database Internals”?")).toBeInTheDocument()
+    expect(screen.getByText(/Its files and loan history are kept: restore it/)).toBeInTheDocument()
+    expect(calls()).toHaveLength(0)
+    fireEvent.click(screen.getAllByRole("button", { name: "Archive book" }).at(-1))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Archived Database Internals", { description: "Find it in the Archived tab." }))
+    expect(calls()).toEqual([["items/archive", expect.objectContaining({ method: "POST", body: JSON.stringify({ book_ids: ["OL28933309M"] }) })]])
+  })
+
+  it("deletes only after a warning that the history goes too and cannot be undone", async () => {
+    answer(null)
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Delete book" }))
+    expect(screen.getByText("Delete “Database Internals” permanently?")).toBeInTheDocument()
+    expect(screen.getByText(/every loan and reading record on it.*cannot be undone/)).toBeInTheDocument()
+    expect(calls()).toHaveLength(0)
+    fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Deleted Database Internals"))
+    expect(calls()).toEqual([["items/OL28933309M", { method: "DELETE" }]])
+  })
+
+  it("shows a live members-only book as live: its settings and Archive, no Archived badge or Restore", () => {
+    answer(null)
+    openBook({ access_mode: "subscription", archived_at: null })
+    expect(screen.queryByText("Archived")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Restore book" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Archive book" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Delete book" })).toBeInTheDocument()
+  })
+
+  it("offers an archived book only Restore and Delete, not its settings", async () => {
+    answer({ restored: [28933309], not_found: [], failed: {}, invalid: [] })
+    openBook({ archived_at: "2026-12-07T10:00:00+00:00" })
+    expect(screen.getAllByText("Archived").length).toBeGreaterThan(0)
+    expect(screen.queryByLabelText("Access")).not.toBeInTheDocument()
+    expect(screen.queryByText("Save changes")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Archive book" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Delete book" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Restore book" }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Restored Database Internals"))
+    expect(calls()[0][0]).toBe("items/restore")
+  })
+
+  it("says so when the book was already gone, instead of claiming it was archived", async () => {
+    answer({ archived: [], not_found: [28933309], failed: {}, invalid: [] })
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Archive book" }))
+    fireEvent.click(screen.getAllByRole("button", { name: "Archive book" }).at(-1))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Book not found"))
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+})

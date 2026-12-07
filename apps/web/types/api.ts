@@ -15,7 +15,9 @@ export const LennyRecordSchema = z.object({
   is_readable: z.boolean(),
   is_lendable: z.boolean(),
   available_copies: z.number(),
-  loan_duration_days: z.number().nullable().optional()
+  loan_duration_days: z.number().nullable().optional(),
+  // Set while the book is archived: hidden from patrons, files and history kept.
+  archived_at: z.string().nullable().optional()
 })
 export type LennyRecord = z.infer<typeof LennyRecordSchema>
 
@@ -111,7 +113,9 @@ export const AdminLoanSchema = z.object({
   borrowed_at: z.string().nullable().optional(),
   due_at: z.string().nullable().optional(),
   returned_at: z.string().optional().nullable(),
-  status: z.enum(["active", "returned", "overdue"])
+  status: z.enum(["active", "returned", "overdue"]),
+  // The book was deleted from the library; the loan stays in the history.
+  book_archived: z.boolean().optional(),
 })
 export type AdminLoan = z.infer<typeof AdminLoanSchema>
 
@@ -142,8 +146,11 @@ export const ProvidersConfigSchema = z.object({
 })
 export type ProvidersConfig = z.infer<typeof ProvidersConfigSchema>
 
+// POST /admin/items/{delete,archive,restore}: the done list is named after the action.
 export const BulkDeleteResponseSchema = z.object({
-  deleted: z.array(z.number()),
+  deleted: z.array(z.number()).optional(),
+  archived: z.array(z.number()).optional(),
+  restored: z.array(z.number()).optional(),
   not_found: z.array(z.number()),
   failed: z.record(z.string(), z.string()),
   invalid: z.array(z.string())
@@ -300,7 +307,7 @@ export type SubscriptionStats = z.infer<typeof SubscriptionStatsSchema>
 // GET /admin/stats/subscriptions/books?from&to&page&page_size&sort
 export const SubscriptionBookStatsSchema = z.object({
   items: z.array(
-    z.object({ olid: z.union([z.string(), z.number()]), title: z.string().nullable(), patrons: z.number(), opens: z.number(), last_read: z.string().nullable() })
+    z.object({ olid: z.union([z.string(), z.number()]), title: z.string().nullable(), patrons: z.number(), opens: z.number(), last_read: z.string().nullable(), archived: z.boolean().optional() })
   ),
   total: z.number(),
 })

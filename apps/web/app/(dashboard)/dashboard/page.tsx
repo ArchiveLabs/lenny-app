@@ -14,6 +14,7 @@ import { CoverThumb, KpiTile, Panel, PanelLink, Row, SplitBar, Trend } from "@/c
 import { useGhostSettings } from "@/hooks/use-ghost-settings"
 import { fetchAdmin, handleApiResponse } from "@/lib/api-client"
 import { relativeTime } from "@/lib/preload/time"
+import { ArchivedBookBadge } from "@/components/loans/ArchivedBookBadge"
 import { ACCESS_MODES, byWeek, DASHBOARD, dayLabel, fillDays, MEMBER_PASSES, rangeFor, STATS, STATS_REFRESH_MS } from "@/lib/subscriptions"
 import {
   AccessMode,
@@ -285,7 +286,10 @@ function RecentLoans() {
               <li key={loan.id} className="flex items-center gap-3 py-3">
                 <CoverThumb editionKey={loan.edition_key} title={title} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{title}</p>
+                  <p className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                    <span className="truncate">{title}</span>
+                    {loan.book_archived && <ArchivedBookBadge />}
+                  </p>
                   <p className="truncate text-xs text-muted-foreground">{t("Patron {{id}}", { id: loan.user_identifier ? loan.user_identifier.slice(0, 12) : "—" })}</p>
                 </div>
                 <div className="shrink-0 text-right">

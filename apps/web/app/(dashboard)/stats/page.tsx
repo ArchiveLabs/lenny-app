@@ -18,6 +18,7 @@ import { KpiTile, Panel, Trend } from "@/components/stats/ui"
 import { useGhostSettings } from "@/hooks/use-ghost-settings"
 import { fetchAdmin, handleApiResponse } from "@/lib/api-client"
 import { relativeTime } from "@/lib/preload/time"
+import { ArchivedBookBadge } from "@/components/loans/ArchivedBookBadge"
 import { dayLabel, fillDays, GHOST, rangeFor, STATS, STATS_REFRESH_MS, SUBSCRIPTIONS_DOC } from "@/lib/subscriptions"
 import { ApiError, SubscriptionBookStats, SubscriptionBookStatsSchema, SubscriptionStats, SubscriptionStatsSchema } from "@/types/api"
 
@@ -252,7 +253,12 @@ export default function StatsPage() {
                           {books.data?.items.map((b, i) => (
                             <TableRow key={String(b.olid)}>
                               <TableCell className="pl-5 text-muted-foreground tabular-nums sm:pl-6">{page * PAGE_SIZE + i + 1}</TableCell>
-                              <TableCell className="max-w-64 truncate font-medium">{b.title || String(b.olid)}</TableCell>
+                              <TableCell className="max-w-64 font-medium">
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="truncate">{b.title || String(b.olid)}</span>
+                                  {b.archived && <ArchivedBookBadge />}
+                                </span>
+                              </TableCell>
                               <TableCell className="text-right tabular-nums">{b.patrons}</TableCell>
                               <TableCell className="text-right tabular-nums">{b.opens}</TableCell>
                               <TableCell className="pr-5 text-right text-muted-foreground sm:pr-6">{relativeTime(b.last_read) || "—"}</TableCell>

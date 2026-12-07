@@ -3,13 +3,14 @@
 import { useState, useEffect, useMemo } from "react"
 import { useQuery, useMutation, keepPreviousData } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { BookOpen, Lock, Unlock, RefreshCw, Library, WifiOff, ChevronLeft, ChevronRight, Search, Trash2, Loader2, XCircle, AlertCircle, ListChecks, X } from "lucide-react"
+import { BookOpen, Lock, Unlock, RefreshCw, Library, WifiOff, ChevronLeft, ChevronRight, Search, Archive as ArchiveIcon, ArchiveRestore, Trash2, Loader2, XCircle, AlertCircle, ListChecks, X } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { Card, CardContent, CardFooter } from "@workspace/ui/components/card"
 import { Checkbox } from "@workspace/ui/components/checkbox"
 import { Input } from "@workspace/ui/components/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/ui/components/select"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import { Tabs, TabsList, TabsTrigger } from "@workspace/ui/components/tabs"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,20 +45,29 @@ const PAGE_SIZE = 20
 
 type AccessFilter = "all" | AccessMode
 
-async function fetchPage(page: number, accessFilter: AccessFilter): Promise<LennyBook[]> {
+// `archived` lists the archived books (the Archived tab) instead of the library.
+function setFilter(params: URLSearchParams, accessFilter: AccessFilter, archived: boolean) {
+  if (accessFilter !== "all") params.set("access_mode", accessFilter)
+  if (archived) params.set("archived", "true")
+}
+
+type BulkAction = "archive" | "restore" | "delete"
+type BulkResult = { action: BulkAction; done: number[]; not_found: number[]; failed: Record<string, string>; invalid: string[] }
+
+async function fetchPage(page: number, accessFilter: AccessFilter, archived: boolean): Promise<LennyBook[]> {
   const offset = (page - 1) * PAGE_SIZE
   // Fetch one extra item to detect if there's a next page (avoids empty last-page navigation)
   const params = new URLSearchParams({ limit: String(PAGE_SIZE + 1), offset: String(offset) })
-  if (accessFilter !== "all") params.set("access_mode", accessFilter)
+  setFilter(params, accessFilter, archived)
   const res = await fetchAdmin(`items?${params}`)
   return handleApiResponse<Record<string, any>>(res).then(parseItems)
 }
 
 const SEARCH_LIMIT = 40
 
-async function fetchSearchResults(q: string, accessFilter: AccessFilter): Promise<AdminItemSearchResponse> {
+async function fetchSearchResults(q: string, accessFilter: AccessFilter, archived: boolean): Promise<AdminItemSearchResponse> {
   const params = new URLSearchParams({ q, limit: String(SEARCH_LIMIT) })
-  if (accessFilter !== "all") params.set("access_mode", accessFilter)
+  setFilter(params, accessFilter, archived)
   const res = await fetchAdmin(`items/search?${params}`)
   return handleApiResponse<AdminItemSearchResponse>(res, AdminItemSearchResponseSchema)
 }
@@ -72,8 +82,9 @@ export default function LibraryPage() {
   const [browsePage, setBrowsePage] = useState(1)
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Map<string, LennyBook>>(new Map())
-  const [confirmOpen, setConfirmOpen] = useState(false)
-  const [results, setResults] = useState<BulkDeleteResponse | null>(null)
+  const [confirmAction, setConfirmAction] = useState<BulkAction | null>(null)
+  const [results, setResults] = useState<BulkResult | null>(null)
+  const [archivedView, setArchivedView] = useState(false)
 
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Map()) }
 
@@ -90,8 +101,8 @@ export default function LibraryPage() {
   // regained focus or the page remounted — only an explicit Refresh or a real mutation
   // (upload/edit/delete, which invalidate this cache directly) should trigger a new call.
   const pageQuery = useQuery({
-    queryKey: [...LIBRARY_QUERY_KEY, "page", browsePage, accessFilter] as const,
-    queryFn: () => fetchPage(browsePage, accessFilter),
+    queryKey: [...LIBRARY_QUERY_KEY, "page", browsePage, accessFilter, archivedView] as const,
+    queryFn: () => fetchPage(browsePage, accessFilter, archivedView),
     enabled: !isSearching,
     placeholderData: keepPreviousData,
     refetchOnMount: false,
@@ -101,8 +112,8 @@ export default function LibraryPage() {
   // Live search — GET /admin/items/search, no local filtering. Bounded "best matches",
   // not a paged listing: no sort, no offset, results come back in OL's relevance order.
   const searchQuery = useQuery({
-    queryKey: [...LIBRARY_QUERY_KEY, "search", debouncedQuery, accessFilter] as const,
-    queryFn: () => fetchSearchResults(debouncedQuery, accessFilter),
+    queryKey: [...LIBRARY_QUERY_KEY, "search", debouncedQuery, accessFilter, archivedView] as const,
+    queryFn: () => fetchSearchResults(debouncedQuery, accessFilter, archivedView),
     enabled: isSearching,
   })
 
@@ -110,8 +121,8 @@ export default function LibraryPage() {
   // result into the full record (cover, copies, loan-duration override) before opening
   // its edit sheet, so Save never operates on guessed data. Cheap now (server-cached).
   const fullItemsQuery = useQuery({
-    queryKey: [...LIBRARY_QUERY_KEY, "all"] as const,
-    queryFn: fetchAllLibraryItems,
+    queryKey: [...LIBRARY_QUERY_KEY, "all", archivedView] as const,
+    queryFn: () => fetchAllLibraryItems(archivedView),
     enabled: isSearching,
     refetchOnMount: false,
     refetchOnWindowFocus: false,
@@ -156,18 +167,18 @@ export default function LibraryPage() {
     })
   }
 
-  const bulkDelete = useMutation({
-    mutationFn: async (books: LennyBook[]) => {
+  const bulkAction = useMutation({
+    mutationFn: async ({ action, books }: { action: BulkAction; books: LennyBook[] }) => {
       const batches = chunk(books.map(b => b.olid), DELETE_BATCH_SIZE)
-      const combined: BulkDeleteResponse = { deleted: [], not_found: [], failed: {}, invalid: [] }
+      const combined: BulkResult = { action, done: [], not_found: [], failed: {}, invalid: [] }
       for (const batch of batches) {
-        const res = await fetchAdmin("items/delete", {
+        const res = await fetchAdmin(`items/${action}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ book_ids: batch }),
         })
         const parsed = await handleApiResponse<BulkDeleteResponse>(res, BulkDeleteResponseSchema)
-        combined.deleted.push(...parsed.deleted)
+        combined.done.push(...(parsed.deleted ?? parsed.archived ?? parsed.restored ?? []))
         combined.not_found.push(...parsed.not_found)
         combined.invalid.push(...parsed.invalid)
         Object.assign(combined.failed, parsed.failed)
@@ -175,16 +186,16 @@ export default function LibraryPage() {
       return combined
     },
     onSuccess: (data) => {
-      // The response already tells us exactly which books were actually deleted —
+      // The response already tells us exactly which books left this list —
       // remove just those from the cached list instead of a slow round-trip refetch.
-      removeBooksFromLibraryCache(data.deleted)
+      removeBooksFromLibraryCache(data.done)
       setSelected(new Map())
       setSelectMode(false)
       setResults(data)
     },
     onError: (err: ApiError) => {
-      toast.error(err?.message || t("Bulk delete failed"))
-      // Some books in the batch may have actually been deleted before the error -
+      toast.error(err?.message || t("Something went wrong. Some books may not have changed."))
+      // Some books in the batch may have actually changed before the error -
       // re-sync with the backend instead of leaving stale cached data on screen.
       queryClient.invalidateQueries({ queryKey: LIBRARY_QUERY_KEY })
     },
@@ -195,9 +206,17 @@ export default function LibraryPage() {
     const newFilter = v as AccessFilter
     // Invalidate the cache for the new filter so the global staleTime:Infinity
     // doesn't serve stale cached data when switching back to a previously-viewed filter
-    queryClient.invalidateQueries({ queryKey: [...LIBRARY_QUERY_KEY, "page", 1, newFilter] })
+    queryClient.invalidateQueries({ queryKey: [...LIBRARY_QUERY_KEY, "page", 1, newFilter, archivedView] })
     setAccessFilter(newFilter)
     setBrowsePage(1)
+  }
+  // Archiving or restoring moves books between the tabs: always show the other tab fresh.
+  const handleViewChange = (v: string) => {
+    const archived = v === "archived"
+    queryClient.invalidateQueries({ queryKey: [...LIBRARY_QUERY_KEY, "page", 1, accessFilter, archived] })
+    setArchivedView(archived)
+    setBrowsePage(1)
+    exitSelectMode()
   }
   const handleRefetch = async () => {
     if (isSearching) {
@@ -220,6 +239,16 @@ export default function LibraryPage() {
           </div>
           <LibraryLinksBar />
         </div>
+
+        <Tabs value={archivedView ? "archived" : "library"} onValueChange={handleViewChange}>
+          <TabsList className="w-full sm:w-fit">
+            <TabsTrigger value="library" className="flex-1 sm:flex-none sm:px-6">{t("Library")}</TabsTrigger>
+            <TabsTrigger value="archived" className="flex-1 sm:flex-none sm:px-6">
+              <ArchiveIcon className="mr-1.5 h-3.5 w-3.5" />
+              {t("Archived")}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative basis-full sm:min-w-[200px] sm:flex-1 sm:basis-auto sm:max-w-sm">
@@ -281,12 +310,15 @@ export default function LibraryPage() {
         <div className="py-24 flex flex-col items-center justify-center text-center max-w-md mx-auto">
           <Library className="w-20 h-20 text-muted-foreground/20 mb-6" />
           <h3 className="text-2xl font-bold mb-2">
-            {accessFilter === "all" ? t("No books yet") : t("No books match this filter")}
+            {archivedView && accessFilter === "all" ? t("No archived books")
+              : accessFilter === "all" ? t("No books yet") : t("No books match this filter")}
           </h3>
           <p className="text-muted-foreground">
-            {accessFilter === "all"
-              ? t("Upload EPUBs via the Upload page and they'll appear here once processed.")
-              : t('Try switching to "All Books" to see everything.')}
+            {archivedView && accessFilter === "all"
+              ? t("Books you archive appear here. Restore one to put it back in your library.")
+              : accessFilter === "all"
+                ? t("Upload EPUBs via the Upload page and they'll appear here once processed.")
+                : t('Try switching to "All Books" to see everything.')}
           </p>
         </div>
       ) : isSearching && !isFetching && searchBooks.length === 0 ? (
@@ -380,22 +412,39 @@ export default function LibraryPage() {
           <Button variant="ghost" size="sm" className="h-8 text-background hover:bg-background/10 hover:text-background" onClick={() => setSelected(new Map())}>
             {t("Clear")}
           </Button>
-          <Button variant="destructive" size="sm" className="rounded-full px-4 h-8 text-xs font-bold" onClick={() => setConfirmOpen(true)}>
+          {archivedView ? (
+            <Button variant="secondary" size="sm" className="rounded-full px-4 h-8 text-xs font-bold" onClick={() => setConfirmAction("restore")}>
+              <ArchiveRestore className="h-3.5 w-3.5 mr-1.5" />
+              {t("Restore")}
+            </Button>
+          ) : (
+            <Button variant="secondary" size="sm" className="rounded-full px-4 h-8 text-xs font-bold" onClick={() => setConfirmAction("archive")}>
+              <ArchiveIcon className="h-3.5 w-3.5 mr-1.5" />
+              {t("Archive")}
+            </Button>
+          )}
+          <Button variant="destructive" size="sm" className="rounded-full px-4 h-8 text-xs font-bold" onClick={() => setConfirmAction("delete")}>
             <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-            {t("Delete Selected")}
+            {t("Delete")}
           </Button>
         </div>
       )}
 
-      {/* Confirm bulk delete */}
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      {/* Confirm the bulk action */}
+      <AlertDialog open={confirmAction !== null} onOpenChange={(open) => !open && setConfirmAction(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t("Delete {{count}} books?", { count: selected.size })}
+              {confirmAction === "delete" ? t("Delete {{count}} books permanently?", { count: selected.size })
+                : confirmAction === "restore" ? t("Restore {{count}} books?", { count: selected.size })
+                : t("Archive {{count}} books?", { count: selected.size })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("This permanently removes each book's files and database record, and cancels any active loans on them. This cannot be undone.")}
+              {confirmAction === "delete"
+                ? t("This deletes their files and every loan and reading record on them. Your loan history and charts lose them for good. This cannot be undone.")
+                : confirmAction === "restore"
+                  ? t("They go back in your library as they were, and patrons can find, read and borrow them again.")
+                  : t("Patrons can no longer find, read or borrow them, and any active loans on them are returned. Their files and loan history are kept: restore them any time from the Archived tab.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="max-h-48 overflow-y-auto rounded-lg border bg-muted/30 p-2 space-y-1">
@@ -406,25 +455,33 @@ export default function LibraryPage() {
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              variant="destructive"
-              disabled={bulkDelete.isPending}
-              onClick={() => { setConfirmOpen(false); bulkDelete.mutate(Array.from(selected.values())) }}
+              variant={confirmAction === "delete" ? "destructive" : "default"}
+              disabled={bulkAction.isPending}
+              onClick={() => {
+                if (confirmAction) bulkAction.mutate({ action: confirmAction, books: Array.from(selected.values()) })
+                setConfirmAction(null)
+              }}
             >
-              {bulkDelete.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-              {t("Delete Permanently")}
+              {bulkAction.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              {confirmAction === "delete" ? t("Delete permanently") : confirmAction === "restore" ? t("Restore books") : t("Archive books")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Bulk delete results */}
+      {/* Bulk action results */}
       <AlertDialog open={results !== null} onOpenChange={(open) => !open && setResults(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("Delete results")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {results?.action === "delete" ? t("Delete results") : results?.action === "restore" ? t("Restore results") : t("Archive results")}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {results && t("{{deleted}} deleted, {{notFound}} not found, {{failed}} failed, {{invalid}} invalid.", {
-                deleted: results.deleted.length,
+              {results && t(
+                results.action === "delete" ? "{{done}} deleted, {{notFound}} not found, {{failed}} failed, {{invalid}} invalid."
+                  : results.action === "restore" ? "{{done}} restored, {{notFound}} not found, {{failed}} failed, {{invalid}} invalid."
+                  : "{{done}} archived, {{notFound}} not found, {{failed}} failed, {{invalid}} invalid.", {
+                done: results.done.length,
                 notFound: results.not_found.length,
                 failed: Object.keys(results.failed).length,
                 invalid: results.invalid.length,

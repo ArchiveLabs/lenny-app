@@ -39,4 +39,7 @@ export function removeBooksFromLibraryCache(olids: (string | number)[]) {
   queryClient.setQueriesData<LennyBook[]>({ queryKey: LIBRARY_QUERY_KEY }, (old) =>
     old ? old.filter((b) => !digits.has(b.olid.replace(/\D/g, ""))) : old
   )
+  // Deleting a book returns its active loans and lowers the book counts: refetch those.
+  queryClient.invalidateQueries({ queryKey: ["admin-loans"] })
+  queryClient.invalidateQueries({ queryKey: ["dashboard"] })
 }
