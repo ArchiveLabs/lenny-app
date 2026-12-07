@@ -20,8 +20,8 @@ export function parseItems(data: Record<string, any>): LennyBook[] {
 
 // Bounded full-library fetch, shared across pages that need to look a book
 // up by edition key (e.g. Active Loans linking a row to its book detail).
-export async function fetchAllLibraryItems(): Promise<LennyBook[]> {
-  const res = await fetchAdmin(`items?limit=500`)
+export async function fetchAllLibraryItems(archived = false): Promise<LennyBook[]> {
+  const res = await fetchAdmin(`items?limit=500${archived ? "&archived=true" : ""}`)
   return handleApiResponse<Record<string, any>>(res).then(parseItems)
 }
 

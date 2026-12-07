@@ -3,7 +3,7 @@
 import { ReactNode, useCallback, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { BookOpen, Loader2, Trash2, ChevronDown, TriangleAlert } from "lucide-react"
+import { Archive as ArchiveIcon, ArchiveRestore, BookOpen, Loader2, ChevronDown, Trash2, TriangleAlert } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@workspace/ui/components/alert"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -34,7 +34,7 @@ import { LinkField } from "@/components/library/LinkField"
 import { GhostReadButton } from "@/components/library/GhostReadButton"
 import { FIELD_HELP, FIELD_LABEL } from "@/components/code-field"
 import { fetchAdmin, handleApiResponse } from "@/lib/api-client"
-import { AccessMode, accessModeOf, ApiError, LennyBook, LoanLimitsConfig, LoanLimitsConfigSchema, PaginatedAdminLoans, PaginatedAdminLoansSchema } from "@/types/api"
+import { AccessMode, accessModeOf, ApiError, BulkDeleteResponse, BulkDeleteResponseSchema, LennyBook, LoanLimitsConfig, LoanLimitsConfigSchema, PaginatedAdminLoans, PaginatedAdminLoansSchema } from "@/types/api"
 import { ACCESS_MODES, SUBSCRIPTIONS_DOC } from "@/lib/subscriptions"
 import { LIBRARY_QUERY_KEY, removeBooksFromLibraryCache } from "@/lib/query-client"
 import { useTranslation } from "react-i18next"
@@ -47,6 +47,8 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
   // The book left the library behind our back (a 404): bring the list in step.
   const refetchLibrary = useCallback(() => queryClient.invalidateQueries({ queryKey: LIBRARY_QUERY_KEY }), [queryClient])
   const editionNumber = Number(book.olid.replace(/\D/g, "")) || null
+  // An archived book can only be restored or deleted: its settings wait until it is back.
+  const archived = !!book.lenny.archived_at
   const savedMode = accessModeOf(book.lenny)
   const [mode, setMode] = useState<AccessMode>(savedMode)
   const [loanDuration, setLoanDuration] = useState(
@@ -144,21 +146,32 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
     },
   })
 
-  const deleteBook = useMutation({
-    mutationFn: async () => {
-      const res = await fetchAdmin(`items/${book.olid}`, { method: "DELETE" })
-      return handleApiResponse(res)
+  const bookAction = useMutation({
+    mutationFn: async (action: "archive" | "restore" | "delete") => {
+      if (action === "delete") {
+        return handleApiResponse(await fetchAdmin(`items/${book.olid}`, { method: "DELETE" })).then(() => action)
+      }
+      const res = await fetchAdmin(`items/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ book_ids: [book.olid] }),
+      })
+      const parsed = await handleApiResponse<BulkDeleteResponse>(res, BulkDeleteResponseSchema)
+      if (!(parsed.archived ?? parsed.restored ?? []).length) throw new ApiError(t("Book not found"), 404)
+      return action
     },
-    onSuccess: () => {
-      toast.success(t("Deleted {{title}}", { title: book.title }))
-      // We already know exactly which book left — remove it from the cached list
+    onSuccess: (action) => {
+      if (action === "delete") toast.success(t("Deleted {{title}}", { title: book.title }))
+      else if (action === "restore") toast.success(t("Restored {{title}}", { title: book.title }))
+      else toast.success(t("Archived {{title}}", { title: book.title }), { description: t("Find it in the Archived tab.") })
+      // We already know exactly which book left this list — remove it from the cached list
       // in place. No need to make the slow /admin/items round-trip just to confirm
       // what we already know, and no loading flicker for something already correct.
       removeBooksFromLibraryCache([book.olid])
       setOpen(false)
     },
     onError: (err: ApiError) => {
-      toast.error(err?.message || t("Failed to delete book"))
+      toast.error(err?.message || t("Failed to update book"))
       // Here we can't trust the cache either way — re-sync with the backend.
       queryClient.invalidateQueries({ queryKey: LIBRARY_QUERY_KEY })
     },
@@ -206,6 +219,9 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
               </SheetDescription>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <span className="rounded-md border bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{book.olid}</span>
+                {archived && (
+                  <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900">{t("Archived")}</Badge>
+                )}
                 {savedMode === "subscription" && (
                   <Badge variant="outline" className="border-sky-200 bg-sky-50 text-sky-800">{t("Members only")}</Badge>
                 )}
@@ -228,6 +244,7 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
         {/* The save bar follows the content and sticks to the bottom when it scrolls: no gap, never covering anything. */}
         <div className="flex flex-1 flex-col overflow-y-auto">
         <div className="space-y-4 px-4 pb-4">
+          {!archived && (<>
           <div className="space-y-4 rounded-lg border p-4">
             <div className="space-y-2">
               <label htmlFor="access-mode" className={FIELD_LABEL}>{t("Access")}</label>
@@ -351,11 +368,57 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
               </div>
             </div>
           </details>
+          </>)}
+
+          {archived ? (
+            <div className="space-y-2 rounded-lg border p-4">
+              <p className={FIELD_LABEL}>{t("Archived")}</p>
+              <p className={FIELD_HELP}>
+                {t("Patrons can't find, read or borrow this book. Its files and loan history are kept. Restore it to put it back in your library as it was.")}
+              </p>
+              <Button size="sm" disabled={bookAction.isPending} onClick={() => bookAction.mutate("restore")}>
+                {bookAction.isPending && bookAction.variables === "restore"
+                  ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                  : <ArchiveRestore className="h-3.5 w-3.5 mr-1.5" />}
+                {t("Restore book")}
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-2 rounded-lg border p-4">
+              <p className={FIELD_LABEL}>{t("Archive")}</p>
+              <p className={FIELD_HELP}>
+                {t("Hides this book from patrons and returns its active loans. Its files and loan history are kept, and you can restore it from the Archived tab in the Library.")}
+              </p>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="outline" size="sm">
+                    <ArchiveIcon className="h-3.5 w-3.5 mr-1.5" />
+                    {t("Archive book")}
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{t("Archive “{{title}}”?", { title: book.title })}</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {t("Patrons can no longer find, read or borrow it, and any active loans on it are returned. Its files and loan history are kept: restore it any time from the Archived tab in the Library.")}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+                    <AlertDialogAction disabled={bookAction.isPending} onClick={() => bookAction.mutate("archive")}>
+                      {bookAction.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                      {t("Archive book")}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </div>
+          )}
 
           <div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
             <p className={`${FIELD_LABEL} text-destructive`}>{t("Danger zone")}</p>
             <p className={FIELD_HELP}>
-              {t("Permanently deletes this book's files and database record. This cannot be undone.")}
+              {t("Deleting removes this book, its files and all its loan and reading history for good.")}
             </p>
             <AlertDialog>
               <AlertDialogTrigger asChild>
@@ -366,19 +429,19 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>{t("Delete “{{title}}”?", { title: book.title })}</AlertDialogTitle>
+                  <AlertDialogTitle>{t("Delete “{{title}}” permanently?", { title: book.title })}</AlertDialogTitle>
                   <AlertDialogDescription>
-                    {t("This permanently removes the book's files and database record, and cancels any active loans on it. This cannot be undone.")}
+                    {t("This deletes the book's files and every loan and reading record on it. Your loan history and charts lose them for good. This cannot be undone.")}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
                   <AlertDialogAction
                     variant="destructive"
-                    disabled={deleteBook.isPending}
-                    onClick={() => deleteBook.mutate()}
+                    disabled={bookAction.isPending}
+                    onClick={() => bookAction.mutate("delete")}
                   >
-                    {deleteBook.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                    {bookAction.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                     {t("Delete permanently")}
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -387,6 +450,7 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
           </div>
         </div>
 
+        {!archived && (
         <div className="sticky bottom-0 border-t bg-background p-4">
           <Button onClick={() => (returnsLoans ? setConfirmReturn(true) : save.mutate())} disabled={save.isPending || loanDurationInvalid} className="w-full">
             {save.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
@@ -411,6 +475,7 @@ export function BookEditSheet({ book, children }: { book: LennyBook; children: R
             </AlertDialogContent>
           </AlertDialog>
         </div>
+        )}
         </div>
       </SheetContent>
     </Sheet>

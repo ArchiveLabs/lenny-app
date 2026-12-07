@@ -29,6 +29,7 @@ import {
 } from "@workspace/ui/components/sheet"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/ui/components/select"
 import { useTranslation } from "react-i18next"
+import { ArchivedBookBadge } from "@/components/loans/ArchivedBookBadge"
 import { useSearchParams, useRouter, usePathname } from "next/navigation"
 
 function CreateLoanSheet() {
@@ -292,6 +293,14 @@ function LoanStatusBadge({ status }: { status: AdminLoan["status"] }) {
 function LoanBookTitle({ loan, book, className }: { loan: AdminLoan; book?: LennyBook; className?: string }) {
     const { t } = useTranslation()
     const text = loan.book_title || loan.edition_key || "—"
+    if (loan.book_archived) {
+        return (
+            <span className="flex min-w-0 flex-col gap-1">
+                <span className={className} title={loan.book_title || loan.edition_key || undefined}>{text}</span>
+                <ArchivedBookBadge />
+            </span>
+        )
+    }
     if (!book) {
         return <span className={className} title={loan.book_title || loan.edition_key || undefined}>{text}</span>
     }
@@ -319,7 +328,7 @@ function LoansPageContent({ switcher }: { switcher?: ReactNode }) {
     // title open the same full book detail sheet, without a second endpoint.
     const { data: libraryBooks } = useQuery({
         queryKey: [...LIBRARY_QUERY_KEY, "all"] as const,
-        queryFn: fetchAllLibraryItems,
+        queryFn: () => fetchAllLibraryItems(),
         staleTime: 5 * 60_000,
     })
     const findBookByEdition = (editionKey: string | null | undefined): LennyBook | undefined =>

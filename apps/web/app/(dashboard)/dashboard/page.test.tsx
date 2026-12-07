@@ -152,3 +152,19 @@ it("lists the latest loans, newest first, with their status", async () => {
   const q = new URLSearchParams(fa.mock.calls.find(([p]) => p.startsWith("loans?"))[0].split("?")[1])
   expect([q.get("limit"), q.get("sort"), q.get("order")]).toEqual(["5", "borrowed_at", "desc"])
 })
+
+it("marks a loan whose book was archived as Archived, and only that one", async () => {
+  const { fetchAdmin: fa } = jest.requireMock("@/lib/api-client")
+  route()
+  const loan = { user_identifier: "c496ce1a42c6ffff", borrowed_at: null, due_at: null, status: "returned" }
+  const recent = { items: [
+    { ...loan, id: 1, book_title: "Gone Book", edition_key: "OL1M", book_archived: true },
+    { ...loan, id: 2, book_title: "Kept Book", edition_key: "OL2M", book_archived: false },
+  ], total: 2, limit: 5, offset: 0 }
+  const base = fa.getMockImplementation()
+  fa.mockImplementation((path) => (path.startsWith("loans?") ? ok(recent) : base(path)))
+  renderPage()
+  expect(await screen.findByText("Gone Book")).toBeInTheDocument()
+  expect(screen.getByText("Gone Book").closest("li")).toHaveTextContent("Archived")
+  expect(screen.getByText("Kept Book").closest("li")).not.toHaveTextContent("Archived")
+})
