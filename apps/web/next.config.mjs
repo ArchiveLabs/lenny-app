@@ -33,6 +33,7 @@ const nextConfig = {
   poweredByHeader: false, // don't announce the framework
   experimental: {
     proxyClientMaxBodySize: '100mb', // match lenny api MAX_FILE_SIZE
+    agentUpgrade: 'security',
   },
   async headers() {
     return [
